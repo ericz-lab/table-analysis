@@ -1,44 +1,120 @@
-# Table Analysis
+# Table Analysis (`table-analysis`)
 
-An ai-space app made inside ai-space. This directory is its source; what runs is the installed
-package, made from it by `space app build table-analysis`.
+An ai-space spec-2 package app for spreadsheet quality inspection, read-only SQL analysis, and traceable reports.
+This directory is the app source; build and install with `space app build table-analysis`.
 
-- `space.yaml` - the app's declaration (spec 2, docs/app-packages.md in ai-space). Raise nothing by
-  hand: `space app build` raises the patch version each time.
-- `server.ts` - the process ai-space starts on demand, with `PORT`. Loopback only. `/healthz` must
-  answer.
-- `public/` - the page, bundled by Bun's HTML import. Use relative URLs.
-- `model.ts` - `ask(prompt, { tag })` calls the Space's model service.
+## Core Invariant
 
-Rules: Bun and its built-in APIs only (`Bun.serve`, `bun:sqlite`, `fetch`), no `node_modules`; keep
-data under the directory in `SPACE_APP_DATA_DIR` when the app needs to keep any. After a change, run
-`space app build table-analysis` and open the app to check it.
+**Numbers are computed by code, never estimated by a model.**
+Every calculated figure shown in Findings or Summary must be written as a `{{placeholder}}` in `analysis.json` referencing a saved query ID, row index, and column name. The server never trusts query rows written by the agent: it re-executes every referenced SQL statement read-only against `data.db` in an isolated subprocess before accepting a report.
 
-Keep what the template already does. Each of these was once fixed by hand in many apps:
+## Directory Map
 
-- **Usage.** `public/index.html` loads `/_space/usage.js`, so the panel shows the app's time in use.
-  Keep the line in every page.
-- **Fix this.** `public/index.html` also loads `/_space/feedback.js`, the space's Fix this (随手改) button.
-  Keep it in every page. What a person sends with it becomes an ai-todo task that the Fix Engineer fixes
-  by this file's rules, so keep the rules, the checks and the deploy channel here current.
-- **Models.** Call models through `model.ts` and give each call a `tag` (`translate`, `summary`).
-  Never name a model: the Space chooses it, and the operator can change it per app and tag.
-- **Timeouts.** `server.ts` sets `idleTimeout: 255` and `model.ts` turns off fetch's timeout. A
-  stream or a long model call would otherwise be cut after 10 s or 5 minutes.
-- **Phone width.** `style.css` keeps the page from growing wider than the screen. Check every page
-  at 375 px and 1440 px wide, in both languages and both themes; long words, URLs, tables and
-  images must not widen it.
-- **Full-bleed.** The page fills the window edge to edge on a desktop and a phone: no page padding,
-  outer border, rounded card or shadow around the app. Regions touch the edges and are split by
-  1px rules (`.bar`, `main` in `style.css`).
-- **Chinese and English.** Every visible string, `aria-label` and `title` included, is in the `zh`
-  and `en` dictionaries in `app.ts` and goes through `t()`; mark fixed text in `index.html` with
-  `data-i18n`. The 中 / EN switch in the top bar stays. The page takes a `?lang=` hint, then the saved
-  choice, then the browser. Give `space.yaml` an `i18n: zh:` title and description too.
-- **Theme.** The button in the top bar cycles system → light → dark; the default follows the
-  system and the choice is saved. The inline script in `<head>` applies it before the first paint;
-  keep it there. Colors are the tokens at the top of `style.css`, with the dark set written twice
-  (system dark and `data-theme="dark"`). Use the tokens, not fixed colors.
-- **Icon.** `icon.svg` is the panel tile and the browser tab icon.
-- **No fixed hosts.** Never write a host name, a machine name or a public URL into the code. Use
-  relative URLs in the page and `SPACE_API_URL` on the server.
+- `space.yaml` — spec-2 manifest (on-demand Bun process, `analyst` agent, backup excludes `venv/` and `py-home/`).
+- `server.ts` — loopback HTTP server (`127.0.0.1`, `idleTimeout: 255`, `development: false`), resumes in-flight Space agent runs at boot.
+- `agents/analyst.md` — system prompt for `table-analysis/analyst`.
+- `python/requirements.txt` — pinned Python 3.11–3.13 packages (`numpy==2.1.3`, `pandas==2.2.3`, `openpyxl==3.1.5`).
+- `python/table_tool.py` — `inspect`, `ingest`, and `profile` subcommands; converts selected sheets to UTF-8 CSV + SQLite (`data.db`) and calls upstream skill functions to emit strict JSON (`profile.json`, no `NaN`/`Infinity`).
+- `scripts/query.ts` — CLI tool (`bun scripts/query.ts --dir ... --purpose ... --sql ...`) used by the agent.
+- `scripts/sql-worker.ts` — isolated read-only SQLite subprocess killed with `SIGKILL` on timeout.
+- `src/` — server modules:
+  - `types.ts`, `errors.ts` — shared TypeScript types and error codes.
+  - `python.ts` — manages `<SPACE_APP_DATA_DIR>/venv` (preferring `uv`, falling back to `python -m venv`) with an isolated `HOME` (`py-home/`) and strict env allowlist (no `SPACE_APP_TOKEN` or host secrets).
+  - `sql.ts` — SQL lexer/validator (single `SELECT` or `WITH ... SELECT` only; refuses writes, `ATTACH`, `PRAGMA`, `load_extension`, multi-statement) + subprocess runner.
+  - `space.ts` — Space agent API client (`/api/agents/table-analysis/analyst/chat`, `attach`, `stop`, `GET /api/agents`).
+  - `store.ts` — metadata SQLite (`<SPACE_APP_DATA_DIR>/app.db`).
+  - `verify.ts` — validates `analysis.json`, re-executes SQL, resolves `{{placeholders}}`, flags unreferenced prose numbers, archives/restores versions (`versions/v<n>/`).
+  - `charts.ts` — pure SVG chart renderer (`bar`, `line`, `scatter`, `histogram`) shared by the UI and offline HTML export.
+  - `export.ts` — Markdown report, offline single-file HTML report (embedded SVG + HTML escaping), and formula-injection-safe CSV (preserves true negative numbers).
+  - `prompt.ts`, `analyses.ts`, `api.ts` — prompts, orchestration (including max 1 automatic repair turn, Codex stream-end resilience, quota stop, runtime switch handling), and HTTP/SSE routes.
+- `public/` — bundled web UI (`index.html`, `style.css`, `i18n.ts`, `app.ts`).
+- `skills/` — 5 copied skills from `nimrodfisher/data-analytics-skills` (MIT), each keeping upstream `LICENSE`.
+- `tests/` — automated test suite (`HOME=$(mktemp -d) bun test`).
+
+## Hard Import & Safety Limits
+
+Enforced explicitly in `python/table_tool.py` and `src/analyses.ts` (never silently truncated or sampled):
+- Max upload file size: **50 MB** (1 file per analysis; `.csv`, `.tsv`, `.xlsx`; `.xls`, `.xlsm`, encrypted, and corrupted files rejected).
+- XLSX zip bomb guard: max **250 MB** actual decompressed bytes, max **100×** compression ratio (above 1 MB), max **2,000** zip entries; macros and external links refused/ignored.
+- Dataset bounds: max **20** sheets, **200,000** rows per sheet, **200** columns per sheet, **5,000,000** total cells.
+- SQLite query bounds: default **5,000 ms** timeout (subprocess killed on expiry) and **200** row cap (truncation flagged; truncated queries refused for charts).
+
+## `analysis.json` Schema
+
+Written by `analyst` to `<analysisDir>/analysis.json`, verified and hydrated into `resolved.json`:
+
+```json
+{
+  "title": "Descriptive title (optional {{t1}} placeholders)",
+  "titleValues": { "t1": { "query": "q1", "row": 0, "column": "col", "format": "number" } },
+  "summary": [
+    {
+      "text": "Summary point with {{v1}}",
+      "values": {
+        "v1": { "query": "q1", "row": 0, "column": "total", "format": "number|integer|percent|currency|text|date", "unit": "元", "decimals": 2 }
+      }
+    }
+  ],
+  "findings": [
+    {
+      "id": "f1",
+      "title": "Finding headline (optional {{t1}})",
+      "titleValues": {},
+      "importance": "high|medium|low",
+      "text": "Finding prose with {{v1}}",
+      "values": {},
+      "chart": {
+        "type": "bar|line|scatter|histogram",
+        "query": "q2",
+        "x": "region",
+        "y": ["total"],
+        "title": "Finding-first chart title",
+        "unit": "元",
+        "xLabel": "Optional X label",
+        "yLabel": "Optional Y label"
+      },
+      "caveat": "Limitations, data issues, or correlation-vs-causation note"
+    }
+  ],
+  "dataIssues": ["Plain string or { text, values }"],
+  "questions": ["Suggested follow-up question"]
+}
+```
+
+Added fields beyond the base contract: optional `titleValues` (on top-level and each finding so titles can bind verified numbers), optional `unit`/`decimals` on value refs, optional `xLabel`/`yLabel` on charts, and optional `{ text, values }` objects in `dataIssues`. `percent` values are strictly 0–1 decimals.
+
+## UI Design Direction
+
+- **Direction**: "Editorial Analytical Ledger" — warm drafting-paper light theme (`#F8F7F4` / `#FFFFFF` / `#181A1F` / petrol blue `#1B5E7A`) and deep slate dark theme (`#111317` / `#171A20` / `#EFF1F5` / `#5AB4D8`), all managed via CSS custom properties with >= 4.5:1 text contrast.
+- **Data-first details**: tabular numerals (`font-variant-numeric: tabular-nums`) on all tables, KPIs, axes, and clickable verified-number pills; right-aligned numeric columns; non-disruptive Evidence slide-over drawer (`Esc` and backdrop close, focus restored); colorblind-safe Okabe-Ito-inspired chart palette; status badges always combine dot + text; zero decorative illustrations or emoji.
+- **Platform rules kept**: full-bleed edge-to-edge layout (`100dvh`), Chinese/English switch (`中 / EN`), 3-state theme toggle (system/light/dark applied before first paint), runtime-loaded `/_space/usage.js` and `/_space/feedback.js`, relative URLs, `375px` mobile layout with zero horizontal page scroll and wide tables scrolling strictly inside `.table-scroll`.
+
+## Upstream Skills & Modifications
+
+Source: [nimrodfisher/data-analytics-skills](https://github.com/nimrodfisher/data-analytics-skills), author Nimrod Fisher, MIT License, commit `9449d363e1ae43cf1706c73bebc16774e339c427`.
+
+Copied into `skills/`:
+- `skills/data-quality-audit/` (from `01-data-quality-validation/data-quality-audit`)
+- `skills/programmatic-eda/` (from `01-data-quality-validation/programmatic-eda`)
+- `skills/visualization-builder/` (from `04-data-storytelling-visualization/visualization-builder`)
+- `skills/insight-synthesis/` (from `04-data-storytelling-visualization/insight-synthesis`)
+- `skills/executive-summary-generator/` (from `04-data-storytelling-visualization/executive-summary-generator`)
+
+Recorded modifications to upstream Python functions (to prevent crashes on edge-case datasets when imported by `python/table_tool.py`):
+1. `skills/programmatic-eda/scripts/null_profiler.py` (`profile_nulls`): return `0.0` for `null_pct` when `len(df) == 0` instead of `NaN`.
+2. `skills/data-quality-audit/scripts/null_counter.py` (`count_nulls`): return an empty DataFrame with expected columns when `df` has 0 columns instead of raising `KeyError`.
+3. `skills/programmatic-eda/scripts/outlier_detector.py` (`detect_zscore`, `detect_outliers`): guard `len(series) < 2` and `std == 0` (constant columns) in `detect_zscore`; strip `inf`/`-inf` and handle all-null or 0-numeric-column DataFrames in `detect_outliers` without raising `KeyError` or emitting `NaN`.
+4. `skills/programmatic-eda/scripts/correlation_explorer.py` (`find_strong_pairs`): check `pd.notna(val)` and return an empty DataFrame with expected columns when no pair meets `threshold` instead of raising `KeyError`.
+
+### Updating Upstream
+
+1. Clone `https://github.com/nimrodfisher/data-analytics-skills` at the target commit.
+2. Replace the 5 directories under `skills/` along with the upstream `LICENSE` in each directory.
+3. Re-apply (or verify upstream has fixed) the 4 edge-case guards listed above.
+4. Update the commit hash in `README.md` and `AGENTS.md`, then run `HOME=$(mktemp -d) bun test`.
+
+## Commands & Checks
+
+- Run tests: `HOME=$(mktemp -d) bun test`
+- Build & install package: `space app build table-analysis`
+- Verify active app & agent: `space api GET /api/apps/table-analysis`

@@ -1,23 +1,51 @@
-# An ai-space app made inside ai-space (docs/app-studio.md), installed as a package
-# (docs/app-packages.md, spec 2). Change it here, then `space app build table-analysis`.
 spec: 2
 name: table-analysis
-version: 0.1.0
+version: 0.1.4
 title: Table Analysis
-description: Drop a spreadsheet and get data checks, charts and findings you can trace back to the numbers.
+description: "Drop a CSV or Excel file to run data quality checks, SQL-backed charts, and traceable findings. Skills from data-analytics-skills by Nimrod Fisher (https://github.com/nimrodfisher/data-analytics-skills, MIT)."
 icon: icon.svg
+repo: https://github.com/ericz-lab/table-analysis.git
 requires:
   spaceApi: 1
   bun: 1.3.0
 offline:
-  features: [Everything]
-  online: []
-# The app's own process: ai-space gives it PORT and starts it when someone opens it.
+  features:
+    - Import CSV, TSV, and XLSX spreadsheets
+    - Run local data quality and statistical profiling
+    - Browse, filter, and sort imported tables
+    - Export Markdown, single-file HTML, and CSV
+  online:
+    - Generate insights, charts, and follow-up analysis with the Space agent
 launch:
   kind: process
   runtime: bun
   entry: server.ts
   mode: on-demand
-  idleTimeoutMs: 300000
+  idleTimeoutMs: 1800000
   health: /healthz
-# Add sections from docs/app-spec.md as the app needs them: agents, widgets, tasks, storage, ...
+backup:
+  exclude:
+    - venv/
+    - py-home/
+agents:
+  - name: analyst
+    title: Data Analyst
+    description: Inspects spreadsheet quality profiles, runs read-only SQL queries, and produces traceable findings and charts.
+    prompt: agents/analyst.md
+    cwd: .
+    tools:
+      - Read
+      - Write
+      - Edit
+      - Bash(bun *)
+    skills:
+      - ./skills
+    memory: none
+i18n:
+  zh:
+    title: 表格分析
+    description: "拖入 CSV 或 Excel 表格，自动完成数据质量检查、可追溯 SQL 查询、图表与结论报告。技能来源：data-analytics-skills，作者 Nimrod Fisher（https://github.com/nimrodfisher/data-analytics-skills，MIT）。"
+    agents:
+      analyst:
+        title: 数据分析师
+        description: 结合数据质量报告运行只读 SQL 查询，生成数字可追溯的图表与分析结论。
