@@ -195,6 +195,9 @@ button, input, select, textarea {
 }
 
 /* Top bar */
+/* Inside Space the system bar stands over the page and the top bar is folded. */
+:root[data-bar="space"] { --topbar-h: 0px; }
+
 .topbar {
   height: var(--topbar-h);
   min-height: var(--topbar-h);

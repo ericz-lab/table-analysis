@@ -153,25 +153,25 @@ const state = {
 const t = (key: DictKey, vars?: Record<string, string | number>) => translate(state.lang, key, vars);
 const tErr = (code: string, detail?: string | null) => translateError(state.lang, code, detail);
 
-function applyTheme(mode: ThemeMode) {
+function applyTheme(mode: ThemeMode, keep = true) {
   state.theme = mode;
   if (mode === "system") {
     delete document.documentElement.dataset.theme;
   } else {
     document.documentElement.dataset.theme = mode;
   }
-  try {
+  if (keep) try {
     localStorage.setItem("table-analysis.theme", mode);
   } catch {
     // ignore
   }
 }
 
-function applyLang(lang: UiLang) {
+function applyLang(lang: UiLang, keep = true) {
   state.lang = lang;
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.title = t("appTitle");
-  try {
+  if (keep) try {
     localStorage.setItem("table-analysis.lang", lang);
   } catch {
     // ignore
@@ -439,9 +439,9 @@ function renderTopbar(): string {
     state.theme === "light" ? t("themeLight") : state.theme === "dark" ? t("themeDark") : t("themeAuto");
   const showChatToggle = state.mode === "view" && state.detail && state.detail.status !== "draft";
 
-  return `<header class="topbar">
+  return `<header class="topbar" data-space-bar>
     <div class="topbar-left">
-      <button type="button" class="btn btn-ghost mobile-only" id="btn-mobile-list" aria-label="${esc(t("listToggle"))}">
+      <button type="button" class="btn btn-ghost mobile-only" id="btn-mobile-list" data-space-item aria-label="${esc(t("listToggle"))}">
         ${ICONS.list}<span>${esc(t("listToggle"))}</span>
       </button>
       <button type="button" class="brand" id="btn-brand">
@@ -452,7 +452,7 @@ function renderTopbar(): string {
     <div class="topbar-right">
       ${
         showChatToggle
-          ? `<button type="button" class="btn btn-ghost mobile-only" id="btn-mobile-chat" aria-label="${esc(t("chatToggle"))}">${ICONS.chat}<span>${esc(t("chatToggle"))}</span></button>`
+          ? `<button type="button" class="btn btn-ghost mobile-only" id="btn-mobile-chat" data-space-item aria-label="${esc(t("chatToggle"))}">${ICONS.chat}<span>${esc(t("chatToggle"))}</span></button>`
           : ""
       }
       <button type="button" class="btn btn-ghost btn-sm" id="btn-lang" aria-label="${esc(t("langSwitchAria"))}">
@@ -461,7 +461,7 @@ function renderTopbar(): string {
       <button type="button" class="btn btn-ghost btn-sm" id="btn-theme" aria-label="${esc(t("themeSwitchAria"))}" title="${esc(themeLabel)}">
         ${themeIcon}<span class="hide-sm">${esc(themeLabel)}</span>
       </button>
-      <button type="button" class="btn btn-primary btn-sm" id="btn-new-analysis" aria-label="${esc(t("newAnalysis"))}">
+      <button type="button" class="btn btn-primary btn-sm" id="btn-new-analysis" data-space-item="main" aria-label="${esc(t("newAnalysis"))}">
         ${ICONS.plus}<span class="hide-sm">${esc(t("newAnalysis"))}</span>
       </button>
     </div>
@@ -1937,6 +1937,14 @@ window.addEventListener("hashchange", () => {
   if (id && id !== state.selectedId && state.analyses.some((a) => a.id === id)) {
     void selectAnalysis(id);
   }
+});
+// In the system bar the panel's language and theme hold, and change while the page is open; they are not saved.
+addEventListener("space-bar", (e) => {
+  const panel = (e as CustomEvent<{ lang: UiLang; theme: "light" | "dark" }>).detail;
+  const turned = state.lang !== panel.lang;
+  applyLang(panel.lang, false);
+  applyTheme(panel.theme, false);
+  if (turned) render();
 });
 
 void loadInitial();
