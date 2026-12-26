@@ -4,7 +4,8 @@
  * Per-analysis uploaded files, SQLite tables, profiles, queries, and versioned reports live under
  * <SPACE_APP_DATA_DIR>/analyses/<id>/.
  */
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
+import { pathToFileURL } from "node:url";
 import type { AnalysisRecord, AnalysisStatus, MessageKind, MessageRecord, MessageStatus, Part, ReportLang } from "./types.ts";
 
 type AnalysisRow = {
@@ -96,12 +97,31 @@ export type NewAnalysis = {
   status?: AnalysisStatus;
 };
 
+/**
+ * The database as it is, only to read: also where nothing may be written (an agent's read-only sandbox).
+ * Without its -wal/-shm files SQLite would have to create them, so such a file is read as immutable.
+ */
+function openToRead(path: string): Database {
+  try {
+    const db = new Database(path, { readonly: true });
+    db.query("SELECT 1 FROM analyses LIMIT 1").get();
+    return db;
+  } catch {
+    return new Database(`${pathToFileURL(path).href}?immutable=1`, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
+  }
+}
+
 export class Store {
   readonly db: Database;
 
-  constructor(path: string, private now: () => number = Date.now) {
+  constructor(path: string, private now: () => number = Date.now, opts: { read?: boolean } = {}) {
+    if (opts.read) {
+      this.db = openToRead(path);
+      return;
+    }
     this.db = new Database(path, { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    // The CLI (scripts/cli.ts) works on the same file while the service runs.
+    this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS analyses (
         id TEXT PRIMARY KEY,

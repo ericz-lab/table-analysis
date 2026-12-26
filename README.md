@@ -12,7 +12,7 @@ An app for [ai-space](https://github.com/ericz-lab/ai-space).
 - **Local data quality profiling (no model required)**: Computes row/column counts, missingness, duplicates, distributions, outliers (flagged for review, not assumed errors), and numeric correlations (excluding ID columns, with explicit correlation-not-causation notes).
 - **Traceable numbers**: All sums, ratios, shares, and rankings are computed by read-only SQL against a per-analysis SQLite database. The server re-executes every SQL query before displaying findings, rejecting invalid references and stale results.
 - **Interactive charts & versions**: Pure SVG charts (`bar`, `line`, `scatter`, `histogram`) supporting light/dark themes, narrow screens, hover values, negatives, and nulls; version history with one-click restore.
-- **Follow-ups in ai-space's conversation**: "New conversation" over the app talks to the data analyst, who is told which analysis is open; "Ask AI" on a finding and the suggested questions put their words in its box. The app has no chat of its own.
+- **Follow-ups in ai-space's conversation**: "New conversation" over the app talks to the data analyst, who is told which analysis is open; "Ask AI" on a finding and the suggested questions put their words in its box. The analyst reads the report, tables and rows by id, runs new SQL, and saves a new version of the report when you ask for one. The app has no chat of its own.
 - **Offline exports**: Export Markdown reports, self-contained single-file HTML reports (with embedded SVG charts), and formula-injection-safe CSV files per query.
 
 ## Dataset Limits

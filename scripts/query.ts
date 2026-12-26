@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Read-only SQL query tool for the Table Analysis agent.
+ * Read-only SQL query tool for the Table Analysis agent in a run of an analysis (in a conversation: scripts/cli.ts).
  *
  * Usage:
  *   bun scripts/query.ts --dir <analysisDir> --purpose "<why>" --sql "<SELECT ...>" [--id q1] [--limit 200]
@@ -8,9 +8,9 @@
  * Opens <analysisDir>/data.db read-only inside a bounded subprocess, saves the SQL and result
  * to <analysisDir>/queries/<id>.json, and prints a concise JSON response to stdout.
  */
-import { mkdir, readdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { DEFAULT_QUERY_MAX_ROWS, DEFAULT_QUERY_TIMEOUT_MS, executeReadOnlyQuery, QUERY_ID_RE } from "../src/sql.ts";
+import { resolve } from "node:path";
+import { keepQuery, TRUNCATED_WARNING } from "../src/queries.ts";
+import { DEFAULT_QUERY_MAX_ROWS, DEFAULT_QUERY_TIMEOUT_MS, QUERY_ID_RE } from "../src/sql.ts";
 
 function parseArgs(argv: string[]) {
   const map: Record<string, string> = {};
@@ -35,24 +35,6 @@ function parseArgs(argv: string[]) {
   return map;
 }
 
-async function nextQueryId(queriesDir: string): Promise<string> {
-  let names: string[] = [];
-  try {
-    names = await readdir(queriesDir);
-  } catch {
-    return "q1";
-  }
-  let maxN = 0;
-  for (const name of names) {
-    const m = /^q(\d+)\.json$/.exec(name);
-    if (m) {
-      const n = Number(m[1]);
-      if (n > maxN) maxN = n;
-    }
-  }
-  return `q${maxN + 1}`;
-}
-
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const dirArg = args.dir?.trim();
@@ -70,18 +52,16 @@ async function main() {
     process.exit(2);
   }
 
-  const analysisDir = resolve(dirArg);
-  const dbPath = join(analysisDir, "data.db");
-  const queriesDir = join(analysisDir, "queries");
-  await mkdir(queriesDir, { recursive: true });
-
-  const id = args.id ? args.id.trim() : await nextQueryId(queriesDir);
-  if (!QUERY_ID_RE.test(id)) {
-    console.error(JSON.stringify({ ok: false, code: "invalid_query_id", error: `Query id "${id}" must match ${QUERY_ID_RE}` }));
+  const id0 = args.id?.trim();
+  if (id0 !== undefined && !QUERY_ID_RE.test(id0)) {
+    console.error(JSON.stringify({ ok: false, code: "invalid_query_id", error: `Query id "${id0}" must match ${QUERY_ID_RE}` }));
     process.exit(2);
   }
 
-  const res = await executeReadOnlyQuery(dbPath, sql, {
+  const { id, res } = await keepQuery(resolve(dirArg), {
+    id: id0,
+    purpose,
+    sql,
     maxRows: Number.isFinite(limit) ? limit : DEFAULT_QUERY_MAX_ROWS,
     timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : DEFAULT_QUERY_TIMEOUT_MS,
   });
@@ -90,20 +70,6 @@ async function main() {
     console.log(JSON.stringify({ ok: false, id, code: res.code, error: res.error, durationMs: res.durationMs }));
     process.exit(1);
   }
-
-  const record = {
-    id,
-    purpose,
-    sql: sql.trim(),
-    columns: res.columns,
-    rows: res.rows,
-    rowCount: res.rowCount,
-    truncated: res.truncated,
-    durationMs: res.durationMs,
-    executedAt: new Date().toISOString(),
-  };
-
-  await Bun.write(join(queriesDir, `${id}.json`), JSON.stringify(record, null, 2));
 
   // Print concise output for the agent (cap printed rows at 50 to keep context lean)
   const previewRows = res.rows.slice(0, 50);
@@ -121,8 +87,7 @@ async function main() {
     out.previewNote = `Showing first ${previewRows.length} of ${res.rows.length} returned rows; all ${res.rows.length} rows saved to queries/${id}.json.`;
   }
   if (res.truncated) {
-    out.warning =
-      "RESULT TRUNCATED AT ROW LIMIT. Do NOT use this query to compute totals or build full charts; aggregate in SQL with GROUP BY / SUM / COUNT instead.";
+    out.warning = TRUNCATED_WARNING;
   }
 
   console.log(JSON.stringify(out, null, 2));

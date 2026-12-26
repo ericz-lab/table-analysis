@@ -30,7 +30,7 @@ backup:
 agents:
   - name: analyst
     title: Data Analyst
-    description: Inspects spreadsheet quality profiles, runs read-only SQL queries, and produces traceable findings and charts.
+    description: Inspects spreadsheet quality profiles, runs read-only SQL queries, produces traceable findings and charts, and answers questions about an analysis.
     prompt: agents/analyst.md
     cwd: .
     tools:
@@ -48,4 +48,4 @@ i18n:
     agents:
       analyst:
         title: 数据分析师
-        description: 结合数据质量报告运行只读 SQL 查询，生成数字可追溯的图表与分析结论。
+        description: 结合数据质量报告运行只读 SQL 查询，生成数字可追溯的图表与分析结论，并回答关于分析的追问。

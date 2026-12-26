@@ -21,6 +21,7 @@ import type {
   MessageRecord,
   Part,
   ProfileResult,
+  RawAnalysis,
   ReportLang,
   ResolvedAnalysis,
   SchemaInfo,
@@ -35,6 +36,7 @@ import {
   restoreArchivedVersion,
   saveVersionSnapshot,
   verifyAndResolveAnalysis,
+  type VerifyResult,
 } from "./verify.ts";
 
 export const ANALYSIS_ID_RE = /^[a-z0-9]{12}$/;
@@ -605,25 +607,12 @@ export class AnalysesService {
         return;
       }
 
-      const nextVer = await nextVersionNumber(dir);
-      const verified = await verifyAndResolveAnalysis(dir, raw.data, {
-        version: nextVer,
-        lang: a.lang,
-        model: m.model ?? a.model ?? a.sessionRuntime,
-      });
-
+      const verified = await this.verifyNext(a, raw.data, m.model ?? a.model ?? a.sessionRuntime);
       if (verified.ok) {
         await saveVersionSnapshot(dir, verified.resolved);
-        const done = this.store.finishMessage(msgId, "done", null, null, nextVer);
+        const done = this.store.finishMessage(msgId, "done", null, null, verified.resolved.version);
         this.emitMessage(done);
-        const updated = this.store.patchAnalysis(analysisId, {
-          title: verified.resolved.title.rendered.slice(0, 120) || a.title,
-          currentVersion: nextVer,
-          status: "done",
-          lastError: null,
-          lastErrorDetail: null,
-        });
-        this.emitAnalysis(updated);
+        this.makeCurrent(a, verified.resolved);
         return;
       }
 
@@ -651,6 +640,41 @@ export class AnalysesService {
         lastErrorDetail: errDetail,
       }),
     );
+  }
+
+  /** Check a report against the data, as the analysis's next version. */
+  private async verifyNext(a: AnalysisRecord, data: RawAnalysis, model: string | null): Promise<VerifyResult> {
+    const dir = this.dir(a.id);
+    return verifyAndResolveAnalysis(dir, data, { version: await nextVersionNumber(dir), lang: a.lang, model });
+  }
+
+  private makeCurrent(a: AnalysisRecord, resolved: ResolvedAnalysis): AnalysisRecord {
+    const updated = this.store.patchAnalysis(a.id, {
+      title: resolved.title.rendered.slice(0, 120) || a.title,
+      currentVersion: resolved.version,
+      status: "done",
+      lastError: null,
+      lastErrorDetail: null,
+    });
+    this.emitAnalysis(updated);
+    return updated;
+  }
+
+  /**
+   * A report written outside a run (scripts/cli.ts save, in a conversation) becomes the next version,
+   * after the same check as a run's. A refused one changes nothing.
+   */
+  async saveReport(id: string, data: RawAnalysis): Promise<VerifyResult> {
+    const a = this.must(id);
+    if (this.store.running(id).length) throw new AppError("busy", 409);
+    if (!(await this.readSchema(id))) throw new AppError("not_ingested", 409);
+    const verified = await this.verifyNext(a, data, null);
+    if (!verified.ok) return verified;
+    const dir = this.dir(id);
+    await Bun.write(join(dir, "analysis.json"), JSON.stringify(data, null, 2));
+    await saveVersionSnapshot(dir, verified.resolved);
+    this.makeCurrent(a, verified.resolved);
+    return verified;
   }
 
   private async handleValidationFailure(
@@ -754,15 +778,7 @@ export class AnalysesService {
     if (this.store.running(id).length) throw new AppError("busy", 409);
     const restored = await restoreArchivedVersion(this.dir(id), targetVersion, a.lang);
     if (!restored) throw new AppError("version_not_found", 404);
-    const updated = this.store.patchAnalysis(id, {
-      title: restored.title.rendered.slice(0, 120) || a.title,
-      currentVersion: restored.version,
-      status: "done",
-      lastError: null,
-      lastErrorDetail: null,
-    });
-    this.emitAnalysis(updated);
-    return { analysis: updated, resolved: restored };
+    return { analysis: this.makeCurrent(a, restored), resolved: restored };
   }
 
   /** Delete an analysis together with its uploaded source file, SQLite database, profile, queries, and versions. */

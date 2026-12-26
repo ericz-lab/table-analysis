@@ -6,7 +6,7 @@
  */
 import type { AnalysisRecord, ProfileResult, SchemaInfo } from "./types.ts";
 
-function summarizeSchema(schema: SchemaInfo): string {
+export function summarizeSchema(schema: SchemaInfo): string {
   const lines: string[] = [];
   for (const t of schema.tables) {
     lines.push(`- Table \`${t.internalName}\` (original sheet: "${t.originalName}", ${t.rowCount} rows, ${t.columnCount} columns):`);
@@ -18,7 +18,7 @@ function summarizeSchema(schema: SchemaInfo): string {
   return lines.join("\n");
 }
 
-function summarizeProfile(profile: ProfileResult): string {
+export function summarizeProfile(profile: ProfileResult): string {
   const lines: string[] = [];
   lines.push(`Total tables: ${profile.tableCount}, total rows: ${profile.totalRows}`);
   if (profile.issues.length) {
