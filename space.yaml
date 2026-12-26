@@ -1,6 +1,6 @@
 spec: 2
 name: table-analysis
-version: 0.1.4
+version: 0.1.5
 title: Table Analysis
 description: "Drop a CSV or Excel file to run data quality checks, SQL-backed charts, and traceable findings. Skills from data-analytics-skills by Nimrod Fisher (https://github.com/nimrodfisher/data-analytics-skills, MIT)."
 icon: icon.svg
