@@ -29,6 +29,11 @@
         s.defer = true;
         document.head.appendChild(s);
       });
+      // The AI is ai-space's "New conversation" over the app; public/talk.ts tells it what is open.
+      var talk = document.createElement("script");
+      talk.src = "/_space/talk.js";
+      talk.onload = function () { dispatchEvent(new Event("space-talk")); };
+      document.head.appendChild(talk);
     })();
   </script>
 </head>

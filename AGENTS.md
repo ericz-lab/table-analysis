@@ -26,8 +26,8 @@ Every calculated figure shown in Findings or Summary must be written as a `{{pla
   - `verify.ts` — validates `analysis.json`, re-executes SQL, resolves `{{placeholders}}`, flags unreferenced prose numbers, archives/restores versions (`versions/v<n>/`).
   - `charts.ts` — pure SVG chart renderer (`bar`, `line`, `scatter`, `histogram`) shared by the UI and offline HTML export.
   - `export.ts` — Markdown report, offline single-file HTML report (embedded SVG + HTML escaping), and formula-injection-safe CSV (preserves true negative numbers).
-  - `prompt.ts`, `analyses.ts`, `api.ts` — prompts, orchestration (including max 1 automatic repair turn, Codex stream-end resilience, quota stop, runtime switch handling), and HTTP/SSE routes.
-- `public/` — bundled web UI (`index.html`, `style.css`, `i18n.ts`, `app.ts`).
+  - `prompt.ts`, `analyses.ts`, `api.ts` — prompts, orchestration (including max 1 automatic repair turn, Codex stream-end resilience, quota stop), and HTTP/SSE routes.
+- `public/` — bundled web UI (`index.html`, `style.css`, `i18n.ts`, `app.ts`, `talk.ts`: what is open, for ai-space's conversation).
 - `skills/` — 5 copied skills from `nimrodfisher/data-analytics-skills` (MIT), each keeping upstream `LICENSE`.
 - `tests/` — automated test suite (`HOME=$(mktemp -d) bun test`).
 
@@ -88,6 +88,7 @@ Added fields beyond the base contract: optional `titleValues` (on top-level and 
 - **Direction**: "Editorial Analytical Ledger" — warm drafting-paper light theme (`#F8F7F4` / `#FFFFFF` / `#181A1F` / petrol blue `#1B5E7A`) and deep slate dark theme (`#111317` / `#171A20` / `#EFF1F5` / `#5AB4D8`), all managed via CSS custom properties with >= 4.5:1 text contrast.
 - **Data-first details**: tabular numerals (`font-variant-numeric: tabular-nums`) on all tables, KPIs, axes, and clickable verified-number pills; right-aligned numeric columns; non-disruptive Evidence slide-over drawer (`Esc` and backdrop close, focus restored); colorblind-safe Okabe-Ito-inspired chart palette; status badges always combine dot + text; zero decorative illustrations or emoji.
 - **Platform rules kept**: full-bleed edge-to-edge layout (`100dvh`), Chinese/English switch (`中 / EN`), 3-state theme toggle (system/light/dark applied before first paint), runtime-loaded `/_space/usage.js` and `/_space/feedback.js`, relative URLs, `375px` mobile layout with zero horizontal page scroll and wide tables scrolling strictly inside `.table-scroll`.
+- **One way in to the AI**: the page has no chat. ai-space's "New conversation" over the app talks to `analyst`; `public/talk.ts` tells it what is open (`spaceTalk.context`, ids and titles only), opens one about a finding or a suggested question (`compose`) and reads the data again after an answer. `/_space/talk.js` is missing on the app's own port and in an older ai-space: everything about it is optional, and `.talk-only` hides its buttons there. A run of the analysis itself (progress, stop, retry) shows in the Findings tab.
 - **System bar**: inside ai-space the topbar folds away and the panel's one bar stands over the page. Every topbar control the person needs carries `data-space-item` (`="main"` for the main action), or it cannot be reached there; the logo, the name, the language switch and the theme button do not. Keep the `bar.js` line in `<head>`, the `space-bar` listener in `app.ts` and `--topbar-h: 0px` under `[data-bar="space"]` (docs/app-spec.md#the-system-bar in ai-space).
 
 ## Upstream Skills & Modifications

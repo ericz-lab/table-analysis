@@ -2,14 +2,12 @@
  * Automated security & export tests:
  * - CSV formula injection (preserves real negative numbers!)
  * - HTML escaping in offline single-file HTML report
- * - Safe Markdown renderer
  * - Path traversal rejection on HTTP API routes
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderSafeMarkdown } from "../src/markdown.ts";
 import { AnalysesService } from "../src/analyses.ts";
 import { apiRoutes } from "../src/api.ts";
 import { renderHtmlReport, sanitizeCsvCell, toSafeCsv } from "../src/export.ts";
@@ -106,15 +104,6 @@ describe("HTML escaping & safe Markdown", () => {
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
     expect(html).toContain("<svg ");
-  });
-
-  test("renderSafeMarkdown escapes HTML and restricts links to http/https", () => {
-    const out = renderSafeMarkdown(
-      'Hello <script>x</script> [ok](https://example.com/a) and [bad](javascript:alert(1))',
-    );
-    expect(out).not.toContain("<script>");
-    expect(out).not.toContain('href="javascript:');
-    expect(out).toContain('<a href="https://example.com/a" target="_blank" rel="noopener noreferrer">ok</a>');
   });
 });
 

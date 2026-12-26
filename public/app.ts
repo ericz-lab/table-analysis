@@ -3,7 +3,6 @@
  * Zero external runtime dependencies; reuses the shared pure SVG chart engine from ../src/charts.ts.
  */
 import { escapeXml, renderChartSvg } from "../src/charts.ts";
-import { renderSafeMarkdown } from "../src/markdown.ts";
 import type {
   AnalysisRecord,
   ColumnType,
@@ -19,6 +18,7 @@ import type {
   VersionMeta,
 } from "../src/types.ts";
 import { translate, translateError, type DictKey, type UiLang } from "./i18n.ts";
+import { canTalk, startTalk, talkAbout, tellTalk, type TalkContext, type TalkItem } from "./talk.ts";
 
 type EnvState = { state: "unknown" | "preparing" | "ready" | "failed"; stage?: string | null; code?: string; detail?: string };
 type ModelOption = { value: string; runtime: string; tier: string; model: string; unavailable?: string };
@@ -94,7 +94,6 @@ const state = {
   theme: detectInitialTheme() as ThemeMode,
   env: { state: "unknown", stage: null } as EnvState,
   models: [] as ModelOption[],
-  defaultRuntime: null as string | null,
   analyses: [] as AnalysisRecord[],
 
   mode: "new" as "new" | "view",
@@ -136,17 +135,10 @@ const state = {
   qualitySheetIdx: 0,
   expandedCol: null as string | null,
 
-  // Chat composer state
-  composerText: "",
-  composerModel: "", // "" = Space default
-  composerBusy: false,
-  composerError: null as string | null,
-
   // Delete confirmation & Drawers
   confirmDeleteId: null as string | null,
   evidence: null as EvidenceState | null,
   mobileListOpen: false,
-  mobileChatOpen: false,
   restoringVersion: false,
 };
 
@@ -214,7 +206,7 @@ async function loadInitial() {
 
   const [envRes, modRes, listRes] = await Promise.allSettled([
     apiJson<{ env: EnvState }>("./api/env"),
-    apiJson<{ options: ModelOption[]; defaultRuntime: string | null }>("./api/models"),
+    apiJson<{ options: ModelOption[] }>("./api/models"),
     apiJson<{ analyses: AnalysisRecord[] }>("./api/analyses"),
   ]);
 
@@ -227,7 +219,6 @@ async function loadInitial() {
   }
   if (modRes.status === "fulfilled") {
     state.models = modRes.value.options || [];
-    state.defaultRuntime = modRes.value.defaultRuntime || null;
   }
   if (listRes.status === "fulfilled") {
     state.analyses = listRes.value.analyses || [];
@@ -308,7 +299,6 @@ async function selectAnalysis(id: string, version?: number) {
   state.mobileListOpen = false;
   state.evidence = null;
   state.formError = null;
-  state.composerError = null;
   location.hash = id;
   await refreshSelected(version);
 }
@@ -333,7 +323,6 @@ async function refreshSelected(version?: number) {
     state.resolved = res.resolved;
     state.versions = res.versions || [];
     state.messages = res.messages || [];
-    state.composerModel = res.analysis.model ?? "";
     if (res.analysis.status === "draft" && res.inspect) {
       if (!state.draftConfig || state.draftConfig.sheets.length !== res.inspect.sheets.length) {
         state.draftConfig = buildConfigFromInspect(res.inspect);
@@ -424,20 +413,11 @@ function renderModelOptionsHtml(selected: string): string {
   return opts.join("");
 }
 
-function willSwitchRuntime(chosenModel: string): boolean {
-  const a = state.detail;
-  if (!a || !a.sessionId) return false;
-  const targetRuntime = chosenModel ? chosenModel.split("/")[0] : state.defaultRuntime;
-  if (a.sessionRuntime) return Boolean(targetRuntime && targetRuntime !== a.sessionRuntime);
-  return Boolean(chosenModel);
-}
-
 function renderTopbar(): string {
   const themeIcon =
     state.theme === "light" ? ICONS.themeLight : state.theme === "dark" ? ICONS.themeDark : ICONS.themeSystem;
   const themeLabel =
     state.theme === "light" ? t("themeLight") : state.theme === "dark" ? t("themeDark") : t("themeAuto");
-  const showChatToggle = state.mode === "view" && state.detail && state.detail.status !== "draft";
 
   return `<header class="topbar" data-space-bar>
     <div class="topbar-left">
@@ -450,11 +430,6 @@ function renderTopbar(): string {
       </button>
     </div>
     <div class="topbar-right">
-      ${
-        showChatToggle
-          ? `<button type="button" class="btn btn-ghost mobile-only" id="btn-mobile-chat" data-space-item aria-label="${esc(t("chatToggle"))}">${ICONS.chat}<span>${esc(t("chatToggle"))}</span></button>`
-          : ""
-      }
       <button type="button" class="btn btn-ghost btn-sm" id="btn-lang" aria-label="${esc(t("langSwitchAria"))}">
         ${state.lang === "zh" ? "中 / EN" : "EN / 中"}
       </button>
@@ -752,9 +727,11 @@ function renderFindingsTab(): string {
   const running = a.status === "running" || a.status === "profiling";
 
   const banners: string[] = [];
+  if (state.formError) banners.push(`<div class="notice-box danger" role="alert">${esc(state.formError)}</div>`);
+  const step = state.messages.findLast((m) => m.status === "running")?.parts.findLast((p) => p.k === "step")?.v;
   if (running) {
     banners.push(`<div class="notice-box info" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-      <span>${esc(t("runningBanner"))}</span>
+      <span>${esc(t("runningBanner"))}${step ? `<span class="run-step">${esc(step)}</span>` : ""}</span>
       ${a.status === "running" ? `<button type="button" class="btn btn-sm btn-danger" id="btn-stop-run">${esc(t("stopRun"))}</button>` : ""}
     </div>`);
   } else if (a.status === "failed" || (a.lastError && !res)) {
@@ -834,6 +811,7 @@ function renderFindingsTab(): string {
                     `<button type="button" class="btn btn-sm" data-evidence-q="${esc(qid)}">${esc(t("viewEvidence"))} (${esc(qid)})</button>`,
                 )
                 .join("")}
+              <button type="button" class="btn btn-ghost btn-sm talk-only" data-ask-finding="${esc(f.id)}">${ICONS.chat}<span>${esc(t("askAi"))}</span></button>
             </div>
           </div>
         </article>`;
@@ -854,7 +832,13 @@ function renderFindingsTab(): string {
     ? `<section class="section-block">
         <h2 class="section-label">${esc(t("followUpSuggestions"))}</h2>
         <div class="questions-list">
-          ${res.questions.map((q) => `<button type="button" class="question-chip" data-suggest-q="${esc(q)}">${esc(q)}</button>`).join("")}
+          ${res.questions
+            .map((q) =>
+              canTalk()
+                ? `<button type="button" class="question-chip" data-suggest-q="${esc(q)}">${esc(q)}</button>`
+                : `<span class="question-chip">${esc(q)}</span>`,
+            )
+            .join("")}
         </div>
       </section>`
     : "";
@@ -1163,79 +1147,6 @@ function renderDataTab(): string {
   return `<div class="main-scroll"><div class="wide-col">${toolbar}${tableHtml}</div></div>`;
 }
 
-function renderChatRail(): string {
-  const a = state.detail;
-  if (!a || a.status === "draft") return "";
-  const isRunning = a.status === "running" || a.status === "profiling";
-  const switchWarn = willSwitchRuntime(state.composerModel);
-
-  const msgsHtml = state.messages.length
-    ? state.messages
-        .map((m) => {
-          const roleLabel = m.role === "user" ? t("userRole") : t("agentRole");
-          const badges: string[] = [];
-          if (m.model) badges.push(t("modelUsed", { model: m.model }));
-          if (m.versionNum) badges.push(`v${m.versionNum}`);
-
-          let bodyHtml = "";
-          if (m.role === "user") {
-            const txt = m.kind === "retry" ? t("retryKind") : m.kind === "repair" ? t("repairKind") : m.text;
-            bodyHtml = `<div>${esc(txt)}</div>`;
-          } else {
-            const steps = m.parts.filter((p) => p.k === "step");
-            const stepsHtml = steps.length
-              ? `<ul class="msg-steps">${steps.slice(-10).map((s) => `<li>${esc(s.v)}</li>`).join("")}</ul>`
-              : "";
-            const textHtml = m.text ? renderSafeMarkdown(m.text) : "";
-            const errHtml =
-              m.status === "failed"
-                ? `<div class="notice-box danger" style="margin-top:6px;padding:6px 8px;font-size:12px">${esc(
-                    tErr(m.error || "generic", m.detail),
-                  )}</div>`
-                : "";
-            const statusHtml = m.status === "running" ? `<div class="field-hint">${esc(t("runningBanner"))}</div>` : "";
-            bodyHtml = `${textHtml}${stepsHtml}${statusHtml}${errHtml}`;
-          }
-
-          return `<div class="msg msg-${esc(m.role)}">
-            <div class="msg-meta">
-              <strong>${esc(roleLabel)}</strong>
-              <span>${esc(badges.join(" · "))}</span>
-            </div>
-            <div class="msg-bubble">${bodyHtml}</div>
-          </div>`;
-        })
-        .join("")
-    : `<div class="empty-state" style="padding:24px 8px">${esc(t("chatEmpty"))}</div>`;
-
-  return `<aside class="chat-rail${state.mobileChatOpen ? " open" : ""}" aria-label="${esc(t("chatTitle"))}">
-    <div class="chat-head">
-      <span class="chat-head-title">${esc(t("chatTitle"))}</span>
-      <div class="toolbar-group">
-        ${isRunning && a.status === "running" ? `<button type="button" class="btn btn-sm btn-danger" id="btn-stop-chat">${esc(t("stopRun"))}</button>` : ""}
-        <button type="button" class="btn btn-ghost btn-sm mobile-only" id="btn-close-chat" aria-label="${esc(t("close"))}">${ICONS.close}</button>
-      </div>
-    </div>
-    <div class="chat-messages" id="chat-messages">${msgsHtml}</div>
-    <div class="chat-composer">
-      ${state.composerError ? `<div class="notice-box danger" style="padding:6px 8px;font-size:12px">${esc(state.composerError)}</div>` : ""}
-      ${switchWarn ? `<div class="notice-box warn" style="padding:6px 8px;font-size:12px">${esc(t("runtimeSwitchNotice"))}</div>` : ""}
-      <textarea id="chat-input" class="textarea" rows="3" placeholder="${esc(t("composerPlaceholder"))}" aria-label="${esc(t("chatTitle"))}"${
-    isRunning ? " disabled" : ""
-  }>${esc(state.composerText)}</textarea>
-      <div class="composer-controls">
-        <select id="sel-chat-model" class="select" style="flex:1;min-width:0;min-height:32px;padding:4px 8px;font-size:12px" aria-label="${esc(t("modelLabel"))}">
-          ${renderModelOptionsHtml(state.composerModel)}
-        </select>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-send-chat"${isRunning || state.composerBusy ? " disabled" : ""}>${esc(
-    t("sendBtn"),
-  )}</button>
-      </div>
-      <div class="composer-hint">${esc(t("composerHint"))}</div>
-    </div>
-  </aside>`;
-}
-
 function renderEvidenceDrawer(): string {
   const ev = state.evidence;
   const res = state.resolved;
@@ -1376,16 +1287,21 @@ function renderViewPane(): string {
   return `${header}${oldBar}${tabBody}`;
 }
 
+let renderedPage = "";
+
 function render() {
   const root = document.getElementById("app");
   if (!root) return;
 
-  // Preserve chat textarea focus & scroll position if user is typing
+  // What is being typed keeps its focus, and the same page its place
+  const page = [state.mode, state.selectedId, state.viewingVersion, state.activeTab].join("|");
+  const scrollTop = page === renderedPage ? root.querySelector(".main-scroll")?.scrollTop ?? 0 : 0;
+  renderedPage = page;
   const activeEl = document.activeElement as HTMLElement | null;
   const activeId = activeEl?.id || "";
   const selStart = activeEl && "selectionStart" in activeEl ? (activeEl as HTMLTextAreaElement).selectionStart : null;
 
-  const mobileScrim = state.mobileListOpen || state.mobileChatOpen ? '<div class="mobile-scrim" id="mobile-scrim"></div>' : "";
+  const mobileScrim = state.mobileListOpen ? '<div class="mobile-scrim" id="mobile-scrim"></div>' : "";
 
   root.innerHTML = `
     ${renderTopbar()}
@@ -1396,14 +1312,15 @@ function render() {
         ${renderEnvBanner()}
         ${state.mode === "new" ? renderUploadView() : renderViewPane()}
       </main>
-      ${state.mode === "view" ? renderChatRail() : ""}
     </div>
     ${renderEvidenceDrawer()}
   `;
 
   bindEvents();
+  tellTalk();
+  if (scrollTop) root.querySelector(".main-scroll")!.scrollTop = scrollTop;
 
-  if (activeId && (activeId === "chat-input" || activeId === "inp-data-search" || activeId === "inp-question" || activeId === "inp-grain")) {
+  if (activeId && (activeId === "inp-data-search" || activeId === "inp-question" || activeId === "inp-grain")) {
     const el = document.getElementById(activeId) as HTMLTextAreaElement | HTMLInputElement | null;
     if (el) {
       el.focus();
@@ -1419,6 +1336,49 @@ function render() {
   if (state.evidence) {
     document.getElementById("btn-close-evidence")?.focus();
   }
+}
+
+/** The words selected inside `el`, or nothing. */
+function selectedIn(el: Element | null): string {
+  const sel = getSelection();
+  return el && sel?.anchorNode && el.contains(sel.anchorNode) && el.contains(sel.focusNode) ? sel.toString().trim() : "";
+}
+
+/** What ai-space's conversation is told is open: ids and titles; the agent reads the rest with scripts/cli.ts. */
+function talkContext(): TalkContext | null {
+  const a = state.detail;
+  if (state.mode !== "view" || !a || a.id !== state.selectedId) return null;
+  const version = state.viewingVersion ?? a.currentVersion;
+  const title = (state.resolved?.title.rendered || a.title).slice(0, 120);
+  const items: TalkItem[] = [
+    { kind: "analysis", id: a.id, title, open: true, file: a.fileName.slice(0, 80), status: a.status, ...(version ? { version, latestVersion: a.currentVersion } : {}) },
+  ];
+  const q = state.evidence && state.resolved?.queries[state.evidence.queryId];
+  if (q) items.push({ kind: "query", id: q.id, title: q.purpose.slice(0, 120), open: true });
+  const tables = a.status === "draft" ? [] : state.schema?.tables ?? [];
+  const onData = state.activeTab === "data" && tables.length > 0;
+  for (const tb of tables.slice(0, 8)) {
+    items.push({ kind: "table", id: tb.internalName, title: tb.originalName.slice(0, 60), rows: tb.rowCount, ...(onData && tb.internalName === state.dataTable ? { open: true } : {}) });
+  }
+  const tab = t(({ findings: "tabFindings", charts: "tabCharts", quality: "tabQuality", data: "tabData" } as const)[state.activeTab]);
+  const filter = onData ? state.dataSearch.trim().slice(0, 80) : "";
+  return {
+    summary: t("talkSummary", { title }),
+    items,
+    view: { name: a.status === "draft" ? t("previewTitle") : tab, ...(filter ? { filter } : {}) },
+    ...(tables.length > 8 ? { more: tables.length - 8 } : {}),
+  };
+}
+
+/** After an answer: the analyst may have saved a new version. Nothing is drawn again when nothing changed. */
+async function readAgain() {
+  const res = await apiJson<{ analyses: AnalysisRecord[] }>("./api/analyses").catch(() => null);
+  if (!res) return;
+  const turned = JSON.stringify(res.analyses) !== JSON.stringify(state.analyses);
+  state.analyses = res.analyses;
+  const now = state.mode === "view" ? res.analyses.find((a) => a.id === state.selectedId) : undefined;
+  if (now && JSON.stringify(now) !== JSON.stringify(state.detail)) await refreshSelected(state.viewingVersion ?? undefined);
+  else if (turned) render();
 }
 
 function closeEvidence() {
@@ -1442,7 +1402,6 @@ function bindEvents() {
     state.selectedId = null;
     state.formError = null;
     state.mobileListOpen = false;
-    state.mobileChatOpen = false;
     location.hash = "";
     render();
   });
@@ -1457,25 +1416,14 @@ function bindEvents() {
   });
   document.getElementById("btn-mobile-list")?.addEventListener("click", () => {
     state.mobileListOpen = !state.mobileListOpen;
-    state.mobileChatOpen = false;
     render();
   });
   document.getElementById("btn-close-list")?.addEventListener("click", () => {
     state.mobileListOpen = false;
     render();
   });
-  document.getElementById("btn-mobile-chat")?.addEventListener("click", () => {
-    state.mobileChatOpen = !state.mobileChatOpen;
-    state.mobileListOpen = false;
-    render();
-  });
-  document.getElementById("btn-close-chat")?.addEventListener("click", () => {
-    state.mobileChatOpen = false;
-    render();
-  });
   document.getElementById("mobile-scrim")?.addEventListener("click", () => {
     state.mobileListOpen = false;
-    state.mobileChatOpen = false;
     render();
   });
   document.getElementById("btn-retry-env")?.addEventListener("click", async () => {
@@ -1746,11 +1694,11 @@ function bindEvents() {
     await refreshSelected();
   };
   document.getElementById("btn-stop-run")?.addEventListener("click", stopHandler);
-  document.getElementById("btn-stop-chat")?.addEventListener("click", stopHandler);
   document.getElementById("btn-retry-run")?.addEventListener("click", async () => {
     if (!state.selectedId) return;
+    state.formError = null;
     await apiJson(`./api/analyses/${state.selectedId}/retry`, { method: "POST" }).catch((e) => {
-      state.composerError = tErr((e as { code?: string }).code || "generic", (e as { detail?: string }).detail);
+      state.formError = tErr((e as { code?: string }).code || "generic", (e as { detail?: string }).detail);
     });
     await refreshSelected();
   });
@@ -1772,13 +1720,15 @@ function bindEvents() {
     if (e.target === e.currentTarget) closeEvidence();
   });
 
-  // Suggested follow-up questions
+  // A new conversation in ai-space, about a finding or with a suggested question in its box
   document.querySelectorAll<HTMLElement>("[data-suggest-q]").forEach((btn) => {
+    btn.addEventListener("click", () => talkAbout(btn.dataset.suggestQ || ""));
+  });
+  document.querySelectorAll<HTMLElement>("[data-ask-finding]").forEach((btn) => {
+    btn.addEventListener("mousedown", (e) => e.preventDefault()); // keeps the words selected in the finding
     btn.addEventListener("click", () => {
-      state.composerText = btn.dataset.suggestQ || "";
-      state.mobileChatOpen = true;
-      render();
-      document.getElementById("chat-input")?.focus();
+      const f = state.resolved?.findings.find((x) => x.id === btn.dataset.askFinding);
+      if (f) talkAbout(t("askFindingText", { title: f.title.rendered }), selectedIn(btn.closest(".finding-row")));
     });
   });
 
@@ -1844,47 +1794,6 @@ function bindEvents() {
     void loadDataPage();
   });
 
-  // Follow-up composer (Enter sends, Shift+Enter newline, ignore IME isComposing!)
-  const sendChat = async () => {
-    if (!state.selectedId || state.composerBusy) return;
-    const text = state.composerText.trim();
-    if (!text) return;
-    state.composerBusy = true;
-    state.composerError = null;
-    render();
-    try {
-      await apiJson(`./api/analyses/${state.selectedId}/messages`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text, model: state.composerModel || null }),
-      });
-      state.composerText = "";
-      state.viewingVersion = null;
-      await refreshSelected();
-    } catch (e) {
-      const err = e as { code?: string; detail?: string };
-      state.composerError = tErr(err.code || "generic", err.detail);
-    } finally {
-      state.composerBusy = false;
-      render();
-    }
-  };
-
-  const chatInput = document.getElementById("chat-input") as HTMLTextAreaElement | null;
-  chatInput?.addEventListener("input", () => {
-    state.composerText = chatInput.value;
-  });
-  chatInput?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-      e.preventDefault();
-      void sendChat();
-    }
-  });
-  document.getElementById("sel-chat-model")?.addEventListener("change", (e) => {
-    state.composerModel = (e.target as HTMLSelectElement).value;
-    render();
-  });
-  document.getElementById("btn-send-chat")?.addEventListener("click", () => void sendChat());
 }
 
 // Global Esc handler for drawers and interactive SVG chart hover/focus tooltips
@@ -1892,9 +1801,8 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (state.evidence) {
       closeEvidence();
-    } else if (state.mobileListOpen || state.mobileChatOpen) {
+    } else if (state.mobileListOpen) {
       state.mobileListOpen = false;
-      state.mobileChatOpen = false;
       render();
     }
   }
@@ -1947,4 +1855,6 @@ addEventListener("space-bar", (e) => {
   if (turned) render();
 });
 
+startTalk(talkContext, () => void readAgain());
+addEventListener("space-talk", render); // the suggested questions become buttons
 void loadInitial();

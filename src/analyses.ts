@@ -2,14 +2,14 @@
  * Core orchestration service for Table Analysis:
  * - File upload & inspection (CSV/TSV/XLSX)
  * - Confirmed ingestion to standardized CSV + SQLite & Python quality profiling
- * - Agent conversation lifecycle with server-side SQL re-verification, at most 1 auto-repair
+ * - The analysis run (a Space agent run) with server-side SQL re-verification, at most 1 auto-repair
  *   attempt on invalid analysis.json, versioned snapshots, runtime switching, and restart recovery
  * - Server-paginated Data tab browsing (sort & filter)
  */
 import { mkdir, rm } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { AppError } from "./errors.ts";
-import { followUpPrompt, freshSessionFollowUpPrompt, initialAnalysisPrompt, repairPrompt } from "./prompt.ts";
+import { initialAnalysisPrompt, repairPrompt } from "./prompt.ts";
 import { EnvError, type EnvState, type PythonEnv } from "./python.ts";
 import { isQuotaError, MODEL_PICK, parseEvent, SpaceError, type ModelChoices, type ModelOption, type RunStream, type Space } from "./space.ts";
 import { executeReadOnlyQuery } from "./sql.ts";
@@ -377,55 +377,7 @@ export class AnalysesService {
     return { analysis: this.must(id), schema, profile, message: msg };
   }
 
-  /** Follow-up question on an existing analysis (reuses session unless runtime changed). */
-  async sendFollowUp(
-    id: string,
-    text: string,
-    model?: string | null,
-  ): Promise<{ message: MessageRecord; runtimeSwitched: boolean }> {
-    if (!this.space) throw new AppError("space_unavailable", 503);
-    let a = this.must(id);
-    if (a.status === "draft" || a.status === "profiling") throw new AppError("not_ingested", 409);
-    if (this.store.running(id).length) throw new AppError("busy", 409);
-
-    const trimmed = text.trim();
-    if (!trimmed) throw new AppError("message_empty", 400);
-    if (trimmed.length > 8_000) throw new AppError("message_too_long", 400);
-
-    const choices = await this.models();
-    if (model !== undefined) checkModelChoice(model, choices.options);
-    if (model !== undefined && model !== a.model) {
-      a = this.store.patchAnalysis(id, { model });
-    }
-
-    const dir = this.dir(id);
-    const schema = await this.readSchema(id);
-    const profile = await this.readProfile(id);
-    if (!schema || !profile) throw new AppError("not_ingested", 409);
-
-    const userMsg = this.store.addMessage({ analysisId: id, role: "user", text: trimmed, status: "done" });
-    this.emitMessage(userMsg);
-    const reply = this.store.addMessage({ analysisId: id, role: "agent", text: "", status: "running", model: a.model });
-    a = this.store.patchAnalysis(id, { status: "running", lastError: null, lastErrorDetail: null });
-    this.emitAnalysis(a);
-
-    const runtime = a.model ? runtimeOf(a.model) : choices.defaultRuntime;
-    const runtimeSwitched = Boolean(
-      a.sessionId && (a.sessionRuntime ? Boolean(runtime) && runtime !== a.sessionRuntime : Boolean(a.model)),
-    );
-    const sessionId = runtimeSwitched ? undefined : a.sessionId ?? undefined;
-
-    const restate = async () => {
-      const cur = await readResolvedVersion(dir);
-      return freshSessionFollowUpPrompt(a, dir, schema, profile, cur, trimmed);
-    };
-    const prompt = sessionId ? followUpPrompt(a, dir, trimmed) : await restate();
-
-    const msg = await this.startTurn(a, reply, prompt, { sessionId, model: a.model, runtime, restate });
-    return { message: msg, runtimeSwitched };
-  }
-
-  /** Retry the last failed or stopped turn. */
+  /** Run the analysis again after a failed or stopped run. */
   async retry(id: string): Promise<MessageRecord> {
     if (!this.space) throw new AppError("space_unavailable", 503);
     let a = this.must(id);
@@ -435,8 +387,6 @@ export class AnalysesService {
     const profile = await this.readProfile(id);
     if (!schema || !profile) throw new AppError("not_ingested", 409);
 
-    const msgs = this.store.messages(id);
-    const lastUser = [...msgs].reverse().find((m) => m.role === "user" && m.kind === "text");
     const choices = await this.models();
     const dir = this.dir(id);
 
@@ -452,15 +402,8 @@ export class AnalysesService {
     );
     const sessionId = runtimeSwitched ? undefined : a.sessionId ?? undefined;
 
-    const restate = async () => {
-      const cur = await readResolvedVersion(dir);
-      if (lastUser && a.currentVersion > 0) {
-        return freshSessionFollowUpPrompt(a, dir, schema, profile, cur, lastUser.text);
-      }
-      return initialAnalysisPrompt(a, dir, schema, profile);
-    };
-    const prompt = sessionId && lastUser && a.currentVersion > 0 ? followUpPrompt(a, dir, lastUser.text) : await restate();
-    return this.startTurn(a, reply, prompt, { sessionId, model: a.model, runtime, restate });
+    const prompt = initialAnalysisPrompt(a, dir, schema, profile);
+    return this.startTurn(a, reply, prompt, { sessionId, model: a.model, runtime, restate: async () => prompt });
   }
 
   private async startTurn(

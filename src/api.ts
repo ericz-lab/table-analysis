@@ -2,7 +2,7 @@
  * HTTP API surface for Table Analysis (all routes relative to app origin):
  * - Python environment status & setup trigger
  * - Models list from Space
- * - Analyses CRUD, upload/inspect, confirm/start, follow-up messages, retry, stop, versions & restore
+ * - Analyses CRUD, upload/inspect, confirm/start, retry, stop, versions & restore
  * - Server-paginated table browser
  * - Exports: Markdown report, single-file offline HTML report, and formula-safe CSV per query
  * - SSE live update stream
@@ -187,7 +187,7 @@ export function apiRoutes(svc: AnalysesService) {
           profile,
           resolved,
           versions,
-          messages: svc.store.messages(id),
+          messages: svc.store.running(id), // for the progress line of a run
         });
       }),
       DELETE: wrap(async (req) => {
@@ -234,19 +234,6 @@ export function apiRoutes(svc: AnalysesService) {
           model,
           skipAgent: Boolean(body.skipAgent),
         });
-        return json({ ok: true, ...res }, 202);
-      }),
-    },
-
-    "/api/analyses/:id/messages": {
-      POST: wrap(async (req) => {
-        const id = assertId(req.params.id);
-        const body = (await req.json().catch(() => null)) as { text?: unknown; model?: unknown } | null;
-        if (!body || typeof body !== "object" || typeof body.text !== "string") {
-          throw new AppError("message_empty", 400);
-        }
-        const model = "model" in body ? parseModelPick(body.model) : undefined;
-        const res = await svc.sendFollowUp(id, body.text, model);
         return json({ ok: true, ...res }, 202);
       }),
     },

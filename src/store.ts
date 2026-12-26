@@ -1,6 +1,6 @@
 /**
  * App metadata store in <SPACE_APP_DATA_DIR>/app.db:
- * tracks analyses, their conversation messages, run state, and active version number.
+ * tracks analyses, the messages of their runs (and of the conversations the app had until 0.1.4), run state, and active version number.
  * Per-analysis uploaded files, SQLite tables, profiles, queries, and versioned reports live under
  * <SPACE_APP_DATA_DIR>/analyses/<id>/.
  */

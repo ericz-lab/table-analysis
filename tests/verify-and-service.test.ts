@@ -290,11 +290,11 @@ describe("Service turn lifecycle: stale file rejection, max-1 auto-repair, Codex
     };
 
     const { svc, store, id, aDir } = setupService(space);
-    await svc.sendFollowUp(id, "First question");
+    await svc.retry(id);
     await Promise.all(Array.from(svc.pending));
     expect(store.analysis(id)!.currentVersion).toBe(1);
 
-    await svc.sendFollowUp(id, "Second question");
+    await svc.retry(id);
     await Promise.all(Array.from(svc.pending));
     const msgs = store.messages(id);
     const lastMsg = msgs[msgs.length - 1]!;
@@ -350,7 +350,7 @@ describe("Service turn lifecycle: stale file rejection, max-1 auto-repair, Codex
     };
 
     const { svc, store, id, aDir } = setupService(space);
-    await svc.sendFollowUp(id, "Run analysis");
+    await svc.retry(id);
     // Wait for both initial turn and spawned repair turn
     while (svc.pending.size > 0) await Promise.all(Array.from(svc.pending));
 
@@ -383,7 +383,7 @@ describe("Service turn lifecycle: stale file rejection, max-1 auto-repair, Codex
       },
     };
     const { svc, store, id } = setupService(space);
-    await svc.sendFollowUp(id, "Analyze");
+    await svc.retry(id);
     while (svc.pending.size > 0) await Promise.all(Array.from(svc.pending));
     expect(calls).toBe(1);
     const a = store.analysis(id)!;
